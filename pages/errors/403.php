@@ -10,7 +10,7 @@ require_once __DIR__ . '/../../includes/sidebar.php';
 <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
     <?php require_once __DIR__ . '/../../includes/navbar.php'; ?>
 
-    <main class="flex-1 flex items-center justify-center p-6 bg-[#FFFAF3]">
+    <main class="flex-1 flex items-center justify-center p-6 bg-[#FFFFFF]">
         <div class="max-w-md w-full text-center">
             <div class="inline-flex items-center justify-center w-24 h-24 rounded-full bg-red-100 mb-6">
                 <i data-lucide="shield-alert" class="w-12 h-12 text-red-600"></i>

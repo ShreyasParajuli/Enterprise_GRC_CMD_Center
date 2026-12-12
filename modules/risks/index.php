@@ -20,6 +20,8 @@ $department_id = $_GET['department_id'] ?? '';
 $level = $_GET['level'] ?? '';
 $treatment = $_GET['treatment'] ?? '';
 $sort = $_GET['sort'] ?? 'new';
+$likelihood = filter_var($_GET['likelihood'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 5]]);
+$impact = filter_var($_GET['impact'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 5]]);
 
 // Base Query
 $whereSql = "WHERE 1=1";
@@ -47,6 +49,16 @@ if (!empty($category_id)) {
 if (!empty($department_id)) {
     $whereSql .= " AND r.department_id = ?";
     $params[] = $department_id;
+}
+
+if ($likelihood !== false && $likelihood !== null) {
+    $whereSql .= " AND r.likelihood = ?";
+    $params[] = $likelihood;
+}
+
+if ($impact !== false && $impact !== null) {
+    $whereSql .= " AND r.impact = ?";
+    $params[] = $impact;
 }
 
 if (!empty($treatment)) {
@@ -117,7 +129,7 @@ $departments = $pdo->query("SELECT id, name FROM departments ORDER BY name")->fe
 <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
     <?php require_once __DIR__ . '/../../includes/navbar.php'; ?>
 
-    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFAF3]">
+    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFFFF]">
         <div class="max-w-7xl mx-auto space-y-6">
             <!-- Breadcrumb -->
             <nav class="text-sm font-medium text-brand-dark/50" aria-label="Breadcrumb">

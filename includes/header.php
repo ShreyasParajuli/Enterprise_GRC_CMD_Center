@@ -20,7 +20,7 @@
                     },
                     colors: {
                         brand: {
-                            bg: '#FFFAF3',
+                            bg: '#FFFFFF',
                             dark: '#232426',
                             primary: '#EF6351',
                             secondary: '#C9AEF1',

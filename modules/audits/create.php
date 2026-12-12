@@ -19,7 +19,7 @@ require_once __DIR__ . '/../../includes/sidebar.php';
 <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
     <?php require_once __DIR__ . '/../../includes/navbar.php'; ?>
 
-    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFAF3]">
+    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFFFF]">
         <div class="max-w-4xl mx-auto space-y-6">
 
             <!-- Breadcrumbs -->

@@ -20,7 +20,7 @@ if (!$assetData) {
     ?>
     <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
         <?php require_once __DIR__ . '/../../includes/navbar.php'; ?>
-        <main class="flex-1 overflow-y-auto p-6 bg-[#FFFAF3] flex items-center justify-center">
+        <main class="flex-1 overflow-y-auto p-6 bg-[#FFFFFF] flex items-center justify-center">
             <div class="text-center">
                 <i data-lucide="server-off" class="w-16 h-16 text-[#232426]/30 mx-auto mb-4"></i>
                 <h2 class="text-2xl font-bold text-[#232426] mb-2">Asset Not Found</h2>
@@ -54,7 +54,7 @@ $secondaryAction = ['label' => 'Cancel', 'url' => BASE_URL . '/modules/assets/in
 <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
     <?php require_once __DIR__ . '/../../includes/navbar.php'; ?>
 
-    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFAF3]">
+        <main class="flex-1 overflow-y-auto p-6 bg-[#FFFFFF]">
         <div class="max-w-4xl mx-auto space-y-6">
             
             <?php 

@@ -74,7 +74,7 @@ require_once __DIR__ . '/../../includes/sidebar.php';
 <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
     <?php require_once __DIR__ . '/../../includes/navbar.php'; ?>
 
-    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFAF3]">
+    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFFFF]">
         <div class="max-w-7xl mx-auto space-y-6">
 
             <!-- Breadcrumbs & Header -->
@@ -191,7 +191,7 @@ require_once __DIR__ . '/../../includes/sidebar.php';
 
                 <!-- Scope & Description -->
                 <?php if (!empty($audit['scope']) || !empty($audit['description'])): ?>
-                    <div class="bg-[#FFFAF3] p-4 rounded-lg border border-brand-dark/10">
+                    <div class="bg-[#FFFFFF] p-4 rounded-lg border border-brand-dark/10">
                         <h4 class="text-xs font-bold text-[#232426]/70 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
                             <i data-lucide="target" class="w-4 h-4 text-brand-primary"></i>
                             Audit Scope & Methodological Boundary

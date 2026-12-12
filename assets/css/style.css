@@ -1,5 +1,50 @@
 /* Custom Enterprise Overrides */
 
+/* Stable numeric alignment for dashboard metrics and tabular data. */
+.tabular-nums,
+table,
+td,
+th {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Monochrome dashboard surface; semantic risk colors remain reserved for risk meaning. */
+.grc-dashboard {
+    color: #0F172A;
+}
+
+.grc-dashboard article,
+.grc-dashboard form {
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    box-shadow: none;
+}
+
+/* Flatten repeated module panels into workspace sections. Controls and dialogs
+   keep their own geometry; this only affects white rounded content containers
+   inside application main regions. */
+main .bg-white.rounded-xl {
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    box-shadow: none;
+}
+
+main .bg-white.rounded-xl:hover {
+    box-shadow: none;
+    transform: none;
+}
+
+main .bg-white.rounded-xl.shadow-sm,
+main .bg-white.rounded-xl.shadow-md,
+main .bg-white.rounded-xl.shadow-lg {
+    box-shadow: none;
+}
+
+/* Use section dividers instead of floating-card separation. */
+main .bg-white.rounded-xl > .border-b {
+    border-color: #E2E8F0;
+}
+
 /* Custom Scrollbar for Webkit */
 ::-webkit-scrollbar {
     width: 8px;

@@ -1,476 +1,172 @@
 <?php
 require_once __DIR__ . '/../config/init.php';
 requireLogin();
-
-$pageTitle = 'Executive Risk Dashboard';
-require_once __DIR__ . '/../includes/header.php';
-require_once __DIR__ . '/../includes/sidebar.php';
 require_once __DIR__ . '/../modules/risks/helpers/risk_helper.php';
 
-// 1. Data Fetching
-// Total Active Risks
-$totalRisks = $pdo->query("SELECT COUNT(*) FROM risks WHERE status != 'Closed'")->fetchColumn();
+$pageTitle = 'GRC Command Center';
+$levels = ['Critical', 'High', 'Medium', 'Low'];
+$riskColors = ['Critical' => '#EF4444', 'High' => '#F97316', 'Medium' => '#EAB308', 'Low' => '#64748B'];
+$treatmentOptions = ['Mitigate', 'Accept', 'Transfer', 'Avoid'];
+$severity = in_array($_GET['severity'] ?? '', $levels, true) ? $_GET['severity'] : '';
+$framework = trim($_GET['framework'] ?? '');
+$departmentId = filter_var($_GET['department_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
+$from = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['from'] ?? '') ? $_GET['from'] : '';
+$to = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['to'] ?? '') ? $_GET['to'] : '';
 
-// Risks by Score (Active)
-$risksScoreQuery = $pdo->query("SELECT id, title, risk_id, likelihood, impact, created_at, review_date FROM risks WHERE status != 'Closed'");
-$activeRisks = $risksScoreQuery->fetchAll();
+$departments = $pdo->query('SELECT id, name FROM departments ORDER BY name')->fetchAll();
+$frameworks = [];
+$auditAvailable = true;
+try {
+    $frameworks = $pdo->query("SELECT DISTINCT framework FROM audits WHERE framework IS NOT NULL AND framework <> '' ORDER BY framework")->fetchAll(PDO::FETCH_COLUMN);
+} catch (PDOException $e) {
+    $auditAvailable = false;
+}
+if ($framework !== '' && !in_array($framework, $frameworks, true)) $framework = '';
 
-$criticalCount = 0;
-$highCount = 0;
-$mediumCount = 0;
-$lowCount = 0;
-$totalScore = 0;
-
-$highestRisks = [];
-
-foreach ($activeRisks as $risk) {
-    $score = calculateRiskScore($risk['likelihood'], $risk['impact']);
-    $totalScore += $score;
-    $level = getRiskLevel($score);
-    
-    if ($level === 'Critical') $criticalCount++;
-    if ($level === 'High') $highCount++;
-    if ($level === 'Medium') $mediumCount++;
-    if ($level === 'Low') $lowCount++;
-    
-    $highestRisks[] = [
-        'id' => $risk['id'],
-        'risk_id' => $risk['risk_id'],
-        'title' => $risk['title'],
-        'score' => $score,
-        'level' => $level
-    ];
+function dashboardRiskUrl(array $params = []): string
+{
+    return BASE_URL . '/modules/risks/index.php?' . http_build_query($params);
 }
 
-$averageScore = count($activeRisks) > 0 ? round($totalScore / count($activeRisks), 1) : 0;
-$overallLevel = getRiskLevel($averageScore);
-
-// Sort highest risks
-usort($highestRisks, function($a, $b) {
-    return $b['score'] <=> $a['score'];
-});
-$topHighestRisks = array_slice($highestRisks, 0, 5);
-
-// Due for Review
-$dueForReviewStmt = $pdo->query("SELECT COUNT(*) FROM risks WHERE status != 'Closed' AND review_date IS NOT NULL AND review_date <= DATE_ADD(CURDATE(), INTERVAL 30 DAY)");
-$dueForReview = $dueForReviewStmt->fetchColumn();
-
-// Recent Risks
-$recentRisks = $pdo->query("SELECT id, risk_id, title, likelihood, impact, created_at FROM risks ORDER BY created_at DESC LIMIT 5")->fetchAll();
-
-// Upcoming Reviews
-$upcomingReviews = $pdo->query("SELECT id, risk_id, title, review_date FROM risks WHERE status != 'Closed' AND review_date IS NOT NULL ORDER BY review_date ASC LIMIT 5")->fetchAll();
-
-// Risks by Department
-$deptRisks = $pdo->query("
-    SELECT d.name, COUNT(r.id) as count 
-    FROM risks r 
-    JOIN departments d ON r.department_id = d.id 
-    WHERE r.status != 'Closed' 
-    GROUP BY d.id 
-    ORDER BY count DESC
-")->fetchAll();
-
-// Closed Risks Fetching
-$closedRisks = $pdo->query("SELECT r.id, r.risk_id, r.title, r.updated_at, r.treatment_strategy, u.username as owner_name FROM risks r LEFT JOIN users u ON r.owner_id = u.id WHERE r.status = 'Closed' ORDER BY r.updated_at DESC LIMIT 5")->fetchAll();
-$totalClosed = $pdo->query("SELECT COUNT(*) FROM risks WHERE status = 'Closed'")->fetchColumn();
-
-// Chart Data Prep
-$chartDeptNames = [];
-$chartDeptCounts = [];
-foreach($deptRisks as $dr) {
-    $chartDeptNames[] = $dr['name'];
-    $chartDeptCounts[] = $dr['count'];
+function heatmapColor(int $score, bool $active): string
+{
+    $color = $score >= 16 ? '239,68,68' : ($score >= 11 ? '249,115,22' : ($score >= 6 ? '234,179,8' : '100,116,139'));
+    return 'rgba(' . $color . ',' . ($active ? '1' : '.15') . ')';
 }
+
+$riskWhere = ["r.status NOT IN ('Closed', 'Archived')"];
+$riskParams = [];
+if ($departmentId) { $riskWhere[] = 'r.department_id = ?'; $riskParams[] = $departmentId; }
+if ($from) { $riskWhere[] = 'DATE(r.created_at) >= ?'; $riskParams[] = $from; }
+if ($to) { $riskWhere[] = 'DATE(r.created_at) <= ?'; $riskParams[] = $to; }
+$riskStmt = $pdo->prepare('SELECT r.id, r.risk_id, r.title, r.likelihood, r.impact, r.treatment_strategy, r.created_at, r.department_id, d.name department_name FROM risks r LEFT JOIN departments d ON d.id = r.department_id WHERE ' . implode(' AND ', $riskWhere) . ' ORDER BY r.created_at DESC');
+$riskStmt->execute($riskParams);
+$risks = $riskStmt->fetchAll();
+
+$riskCounts = array_fill_keys($levels, 0);
+$riskTreatment = array_fill_keys($treatmentOptions, 0);
+$riskDepartments = [];
+$riskDepartmentLinks = [];
+$heatmap = [];
+for ($i = 1; $i <= 5; $i++) $heatmap[$i] = array_fill(1, 5, 0);
+foreach ($risks as $risk) {
+    $riskLevel = getRiskLevel(calculateRiskScore((int) $risk['likelihood'], (int) $risk['impact']));
+    if ($severity && $riskLevel !== $severity) continue;
+    $riskCounts[$riskLevel]++;
+    $riskTreatment[$risk['treatment_strategy']] = ($riskTreatment[$risk['treatment_strategy']] ?? 0) + 1;
+    $heatmap[(int) $risk['likelihood']][(int) $risk['impact']]++;
+    $department = $risk['department_name'] ?: 'Unassigned';
+    $riskDepartments[$department] = ($riskDepartments[$department] ?? 0) + 1;
+    if ($risk['department_id']) $riskDepartmentLinks[$department] = (int) $risk['department_id'];
+}
+
+$controls = ['Implemented' => 0, 'Partially Implemented' => 0, 'Not Implemented' => 0, 'Not Assessed' => 0];
+$frameworkRows = [];
+$findingStatus = ['Open' => 0, 'In Progress' => 0, 'Completed' => 0, 'Overdue' => 0];
+$overdueOwners = [];
+if ($auditAvailable) {
+    try {
+        $controlSql = "SELECT ac.status, a.framework FROM audit_checklists ac JOIN audits a ON a.id = ac.audit_id WHERE 1=1";
+        $controlParams = [];
+        if ($framework) { $controlSql .= ' AND a.framework = ?'; $controlParams[] = $framework; }
+        $controlStmt = $pdo->prepare($controlSql); $controlStmt->execute($controlParams);
+        foreach ($controlStmt as $row) {
+            $status = ['Compliant' => 'Implemented', 'Partially Compliant' => 'Partially Implemented', 'Non-Compliant' => 'Not Implemented', 'Pending' => 'Not Assessed'][$row['status']] ?? 'Not Assessed';
+            $controls[$status]++;
+            $frameworkRows[$row['framework']][$status] = ($frameworkRows[$row['framework']][$status] ?? 0) + 1;
+        }
+
+        $findingSql = "SELECT f.status, f.due_date, u.username owner_name FROM audit_findings f LEFT JOIN users u ON u.id = f.assigned_to JOIN audits a ON a.id = f.audit_id WHERE 1=1";
+        $findingParams = [];
+        if ($framework) { $findingSql .= ' AND a.framework = ?'; $findingParams[] = $framework; }
+        $findingStmt = $pdo->prepare($findingSql); $findingStmt->execute($findingParams);
+        $today = date('Y-m-d');
+        foreach ($findingStmt as $finding) {
+            $closed = $finding['status'] === 'Closed';
+            $overdue = !$closed && $finding['due_date'] && $finding['due_date'] < $today;
+            $status = $closed ? 'Completed' : ($overdue ? 'Overdue' : ($finding['status'] === 'Under Remediation' ? 'In Progress' : 'Open'));
+            $findingStatus[$status]++;
+            if ($overdue && $finding['owner_name']) $overdueOwners[$finding['owner_name']] = ($overdueOwners[$finding['owner_name']] ?? 0) + 1;
+        }
+    } catch (PDOException $e) {
+        $auditAvailable = false;
+    }
+}
+arsort($overdueOwners);
+$controlsAssessed = $controls['Implemented'] + $controls['Partially Implemented'] + $controls['Not Implemented'];
+$implementationRate = $controlsAssessed ? round(($controls['Implemented'] / $controlsAssessed) * 100) : null;
+$openFindings = $findingStatus['Open'] + $findingStatus['In Progress'] + $findingStatus['Overdue'];
+$overdueFindings = $findingStatus['Overdue'];
+require_once __DIR__ . '/../includes/header.php';
+require_once __DIR__ . '/../includes/sidebar.php';
 ?>
-
 <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
-    <?php require_once __DIR__ . '/../includes/navbar.php'; ?>
+<?php require_once __DIR__ . '/../includes/navbar.php'; ?>
+<main class="grc-dashboard flex-1 overflow-y-auto p-4 md:p-6 bg-white"><div class="max-w-7xl mx-auto space-y-6">
+    <header class="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+        <div><p class="text-xs uppercase tracking-[.18em] text-[#64748B] font-bold">Enterprise GRC</p><h1 class="text-2xl md:text-3xl font-bold mt-1">Command Center</h1><p class="text-sm text-[#64748B] mt-1">Current posture from active risks, audit findings and control checklist records.</p><p class="text-xs text-[#64748B] mt-2">Data as of <?= htmlspecialchars(date('d M Y H:i')) ?> UTC</p></div>
+        <form method="get" class="flex flex-wrap gap-2 items-end bg-white border border-[#E2E8F0] rounded-lg p-3" aria-label="Dashboard filters">
+            <label class="text-xs font-semibold">From<input type="date" name="from" value="<?= htmlspecialchars($from) ?>" class="block mt-1 text-sm border rounded-lg px-2 py-1.5"></label>
+            <label class="text-xs font-semibold">To<input type="date" name="to" value="<?= htmlspecialchars($to) ?>" class="block mt-1 text-sm border rounded-lg px-2 py-1.5"></label>
+            <label class="text-xs font-semibold">Framework<select name="framework" class="block mt-1 text-sm border rounded-lg px-2 py-2"><option value="">All frameworks</option><?php foreach ($frameworks as $item): ?><option value="<?= htmlspecialchars($item) ?>" <?= $framework === $item ? 'selected' : '' ?>><?= htmlspecialchars($item) ?></option><?php endforeach; ?></select></label>
+            <label class="text-xs font-semibold">Department<select name="department_id" class="block mt-1 text-sm border rounded-lg px-2 py-2"><option value="">All departments</option><?php foreach ($departments as $department): ?><option value="<?= (int) $department['id'] ?>" <?= $departmentId == $department['id'] ? 'selected' : '' ?>><?= htmlspecialchars($department['name']) ?></option><?php endforeach; ?></select></label>
+            <label class="text-xs font-semibold">Severity<select name="severity" class="block mt-1 text-sm border rounded-lg px-2 py-2"><option value="">All severities</option><?php foreach ($levels as $item): ?><option value="<?= $item ?>" <?= $severity === $item ? 'selected' : '' ?>><?= $item ?></option><?php endforeach; ?></select></label>
+            <button class="bg-[#232426] text-white rounded-lg px-4 py-2 text-sm font-semibold">Apply</button>
+        </form>
+    </header>
 
-    <main class="flex-1 overflow-y-auto p-6 bg-[#FFFAF3]">
-        <div class="max-w-7xl mx-auto space-y-6">
-            
-            <div class="flex flex-col md:flex-row justify-between items-start md:items-center">
-                <div>
-                    <h2 class="text-2xl font-bold text-[#232426]">Executive Risk Analytics</h2>
-                    <p class="text-[#232426]/70 mt-1">Real-time overview of the enterprise risk posture.</p>
-                </div>
-                
-                <!-- Enterprise Risk Score -->
-                <div class="mt-4 md:mt-0 flex items-center bg-white px-5 py-3 rounded-xl border border-[#232426]/10 shadow-sm">
-                    <div class="mr-4">
-                        <p class="text-[10px] font-bold text-[#232426]/50 uppercase tracking-wider">Enterprise Risk Score</p>
-                        <p class="text-xs font-semibold text-[#232426]/80 text-right">Avg: <?= $averageScore ?></p>
-                    </div>
-                    <?php $ovClasses = getRiskScoreBadgeClasses($averageScore); ?>
-                    <div class="px-4 py-1.5 <?= $ovClasses ?> rounded-lg font-bold border shadow-sm flex items-center justify-center">
-                        <span class="text-sm uppercase tracking-wider"><?= $overallLevel ?></span>
-                    </div>
-                </div>
-            </div>
+    <section class="grid grid-cols-2 lg:grid-cols-6 gap-3" aria-label="Executive metrics">
+    <?php $cards = [['Active risks', array_sum($riskCounts), 'activity'], ['Critical + high', $riskCounts['Critical'] + $riskCounts['High'], 'alert-triangle'], ['Controls assessed', $controlsAssessed, 'shield-check'], ['Implementation rate', $implementationRate === null ? '—' : $implementationRate . '%', 'check-circle'], ['Open findings', $openFindings, 'list-checks'], ['Overdue findings', $overdueFindings, 'clock-alert']]; foreach ($cards as $card): ?><article class="bg-white border border-[#E2E8F0] rounded-lg p-4"><div class="flex justify-between"><p class="text-[10px] uppercase tracking-wider font-bold text-[#64748B]"><?= $card[0] ?></p><i data-lucide="<?= $card[2] ?>" aria-hidden="true" class="w-4 h-4 text-[#0F172A]"></i></div><p class="text-2xl font-bold mt-2 tabular-nums"><?= $card[1] ?></p><?php if ($card[0] === 'Implementation rate'): ?><p class="text-[11px] text-[#64748B] mt-1">Implemented / assessed controls</p><?php endif; ?></article><?php endforeach; ?>
+    </section>
 
-            <!-- KPI Cards -->
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-                <!-- Total Risks -->
-                <div class="bg-white rounded-xl p-5 border border-[#232426]/10 shadow-sm hover:shadow-md transition-shadow">
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <p class="text-[11px] font-bold text-[#232426]/60 uppercase tracking-wider">Active Risks</p>
-                            <p class="text-3xl font-bold text-[#232426] mt-1"><?= $totalRisks ?></p>
-                        </div>
-                        <div class="p-3 bg-blue-50 text-blue-600 rounded-xl">
-                            <i data-lucide="activity" class="w-6 h-6"></i>
-                        </div>
-                    </div>
-                </div>
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <article class="lg:col-span-2 bg-white border border-[#E2E8F0] rounded-lg p-5"><h2 class="font-bold">Risk severity distribution</h2><p class="text-xs text-[#64748B] mb-3">Active risks calculated from likelihood × impact. Select a segment or list item to open the register.</p><div class="flex flex-col md:flex-row items-center gap-5"><div class="h-64 w-full md:w-1/2"><canvas id="severityChart" role="img" aria-label="Risk severity distribution"></canvas></div><div class="w-full md:w-1/2 space-y-2" id="severityLegend"></div></div><noscript>Charts require JavaScript. Active risk count: <?= array_sum($riskCounts) ?>.</noscript></article>
+        <article class="bg-white border border-[#E2E8F0] rounded-lg p-5"><h2 class="font-bold">Treatment strategy</h2><p class="text-xs text-[#64748B] mb-3">Select a segment to filter the risk register.</p><div class="flex flex-col items-center gap-3"><div class="h-52 w-full"><canvas id="treatmentChart" role="img" aria-label="Risk treatment distribution"></canvas></div><div class="w-full space-y-2" id="treatmentLegend"></div></div></article>
+    </section>
 
-                <!-- Critical Risks -->
-                <div class="bg-white rounded-xl p-5 border border-red-200 shadow-sm hover:shadow-md transition-shadow relative overflow-hidden">
-                    <div class="absolute top-0 right-0 w-1 h-full bg-red-500"></div>
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <p class="text-[11px] font-bold text-red-800/70 uppercase tracking-wider">Critical Risks</p>
-                            <p class="text-3xl font-bold text-red-600 mt-1"><?= $criticalCount ?></p>
-                        </div>
-                        <div class="p-3 bg-red-50 text-red-600 rounded-xl">
-                            <i data-lucide="alert-octagon" class="w-6 h-6"></i>
-                        </div>
-                    </div>
-                </div>
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <article class="bg-white border border-[#E2E8F0] rounded-lg p-5"><h2 class="font-bold">Risk heatmap</h2><p class="text-xs text-[#64748B] mb-4">Counts by likelihood (rows) and impact (columns). Color shows standardized risk score even when count is zero.</p><div class="grid grid-cols-6 gap-1 text-center text-xs"><div></div><?php for ($i = 1; $i <= 5; $i++): ?><div class="font-bold text-[#64748B]">I<?= $i ?></div><?php endfor; ?><?php for ($likelihood = 5; $likelihood >= 1; $likelihood--): ?><div class="font-bold text-[#64748B] py-4">L<?= $likelihood ?></div><?php for ($impact = 1; $impact <= 5; $impact++): $count = $heatmap[$likelihood][$impact]; $score = $likelihood * $impact; ?><a href="<?= htmlspecialchars(dashboardRiskUrl(['likelihood' => $likelihood, 'impact' => $impact])) ?>" class="rounded py-4 font-bold text-white tabular-nums" style="background-color: <?= heatmapColor($score, $count > 0) ?>" aria-label="Likelihood <?= $likelihood ?> impact <?= $impact ?>, score <?= $score ?>: <?= $count ?> risks"><?= $count ?></a><?php endfor; ?><?php endfor; ?></div></article>
+        <article class="bg-white border border-[#E2E8F0] rounded-lg p-5"><h2 class="font-bold">Risk posture by department</h2><p class="text-xs text-[#64748B] mb-3">Select a bar to open that department in the risk register.</p><div class="h-64"><canvas id="departmentChart" role="img" aria-label="Active risks by department"></canvas></div></article>
+    </section>
 
-                <!-- High Risks -->
-                <div class="bg-white rounded-xl p-5 border border-orange-200 shadow-sm hover:shadow-md transition-shadow relative overflow-hidden">
-                    <div class="absolute top-0 right-0 w-1 h-full bg-orange-400"></div>
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <p class="text-[11px] font-bold text-orange-800/70 uppercase tracking-wider">High Risks</p>
-                            <p class="text-3xl font-bold text-orange-600 mt-1"><?= $highCount ?></p>
-                        </div>
-                        <div class="p-3 bg-orange-50 text-orange-600 rounded-xl">
-                            <i data-lucide="alert-triangle" class="w-6 h-6"></i>
-                        </div>
-                    </div>
-                </div>
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <article class="lg:col-span-2 bg-white border border-[#232426]/10 rounded-xl p-5"><h2 class="font-bold">Control implementation status</h2><p class="text-xs text-[#232426]/55 mb-3">Audit checklist records only; this is not a certification claim.</p><?php if (!$auditAvailable): ?><div class="empty-state">Audit and control tables are not available.</div><?php elseif (!$controlsAssessed && !$controls['Not Assessed']): ?><div class="empty-state">No control assessment records match the selected filters.</div><?php else: ?><div class="h-64"><canvas id="controlChart" role="img" aria-label="Control implementation status"></canvas></div><?php endif; ?></article>
+        <article class="bg-white border border-[#232426]/10 rounded-xl p-5"><h2 class="font-bold">Finding remediation status</h2><p class="text-xs text-[#232426]/55 mb-3">Open findings requiring remediation, including dynamically calculated overdue findings.</p><?php if (!$auditAvailable): ?><div class="empty-state">Finding data is unavailable.</div><?php else: ?><div class="h-64"><canvas id="findingChart" role="img" aria-label="Finding remediation status"></canvas></div><?php endif; ?></article>
+    </section>
 
-                <!-- Due for Review -->
-                <div class="bg-white rounded-xl p-5 border border-[#232426]/10 shadow-sm hover:shadow-md transition-shadow">
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <p class="text-[11px] font-bold text-[#232426]/60 uppercase tracking-wider">Due for Review</p>
-                            <p class="text-3xl font-bold text-[#232426] mt-1"><?= $dueForReview ?></p>
-                        </div>
-                        <div class="p-3 bg-[#C9AEF1]/20 text-[#232426] rounded-xl">
-                            <i data-lucide="clock" class="w-6 h-6"></i>
-                        </div>
-                    </div>
-                    <p class="text-xs text-[#232426]/50 mt-2 font-medium">Within next 30 days</p>
-                </div>
-            </div>
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <article class="bg-white border border-[#232426]/10 rounded-xl p-5"><h2 class="font-bold">Framework assessment records</h2><p class="text-xs text-[#232426]/55 mb-3">Recorded checklist statuses by audit framework. Applicable requirement totals are not present, so this is not a coverage or certification percentage.</p><?php if (!$frameworkRows): ?><div class="empty-state">No framework assessment records available.</div><?php else: ?><div class="h-64"><canvas id="frameworkChart" role="img" aria-label="Framework assessment record statuses"></canvas></div><?php endif; ?></article>
+        <article class="bg-white border border-[#232426]/10 rounded-xl p-5"><h2 class="font-bold">Overdue findings by owner</h2><?php if (!$overdueOwners): ?><div class="empty-state">No overdue assigned findings.</div><?php else: ?><div class="space-y-3"><?php foreach (array_slice($overdueOwners, 0, 6, true) as $owner => $count): ?><a href="<?= BASE_URL ?>/modules/audits/index.php" class="flex justify-between text-sm border-b border-slate-100 pb-2 hover:text-[#EF6351]"><span><?= htmlspecialchars($owner) ?></span><b class="text-red-600"><?= $count ?></b></a><?php endforeach; ?></div><?php endif; ?></article>
+    </section>
 
-            <!-- Dashboard Main Grid -->
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                
-                <!-- Left Column (Wider) -->
-                <div class="lg:col-span-2 space-y-6">
-                    
-                    <!-- Highest Risk Items -->
-                    <div class="bg-white rounded-xl border border-[#232426]/10 shadow-sm">
-                        <div class="p-5 border-b border-[#232426]/10 flex justify-between items-center">
-                            <h3 class="text-lg font-bold text-[#232426] flex items-center">
-                                <i data-lucide="trending-up" class="w-5 h-5 mr-2 text-[#EF6351]"></i> Highest Risk Items
-                            </h3>
-                        </div>
-                        <div class="p-0 overflow-x-auto">
-                            <table class="w-full text-sm text-left text-[#232426]">
-                                <thead class="text-xs text-[#232426]/70 uppercase bg-slate-50 border-b border-[#232426]/10">
-                                    <tr>
-                                        <th scope="col" class="px-5 py-3 font-semibold">Risk ID</th>
-                                        <th scope="col" class="px-5 py-3 font-semibold">Title</th>
-                                        <th scope="col" class="px-5 py-3 font-semibold text-center">Score</th>
-                                        <th scope="col" class="px-5 py-3 font-semibold text-center">Level</th>
-                                    </tr>
-                                </thead>
-                                <tbody class="divide-y divide-slate-100">
-                                    <?php if(empty($topHighestRisks)): ?>
-                                        <tr><td colspan="4" class="px-5 py-4 text-center text-[#232426]/50">No active risks found.</td></tr>
-                                    <?php else: ?>
-                                        <?php foreach($topHighestRisks as $hr): 
-                                            $bc = getRiskScoreBadgeClasses($hr['score']);
-                                        ?>
-                                        <tr class="hover:bg-slate-50 transition-colors group">
-                                            <td class="px-5 py-4 font-bold text-[#232426] group-hover:text-[#EF6351] transition-colors whitespace-nowrap">
-                                                <a href="<?= BASE_URL ?>/modules/risks/view.php?id=<?= $hr['id'] ?>"><?= htmlspecialchars($hr['risk_id']) ?></a>
-                                            </td>
-                                            <td class="px-5 py-4 truncate max-w-[200px]" title="<?= htmlspecialchars($hr['title']) ?>">
-                                                <?= htmlspecialchars($hr['title']) ?>
-                                            </td>
-                                            <td class="px-5 py-4 text-center font-bold text-lg"><?= $hr['score'] ?></td>
-                                            <td class="px-5 py-4 text-center">
-                                                <span class="px-2.5 py-1 rounded-full text-xs font-bold border <?= $bc ?>">
-                                                    <?= $hr['level'] ?>
-                                                </span>
-                                            </td>
-                                        </tr>
-                                        <?php endforeach; ?>
-                                    <?php endif; ?>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-
-                    <!-- Closed Risks Section (Archived/Resolved) -->
-                    <div class="bg-white rounded-xl border border-[#BBC7B6]/50 shadow-sm relative overflow-hidden">
-                        <div class="absolute top-0 left-0 w-1 h-full bg-[#BBC7B6]"></div>
-                        <div class="p-5 border-b border-[#232426]/10 flex justify-between items-center bg-[#BBC7B6]/5">
-                            <h3 class="text-lg font-bold text-[#232426] flex items-center">
-                                <i data-lucide="check-circle" class="w-5 h-5 mr-2 text-[#BBC7B6]"></i> Resolved & Closed Risks
-                            </h3>
-                            <span class="bg-[#BBC7B6]/30 text-[#232426] px-2.5 py-1 rounded-full text-xs font-bold border border-[#BBC7B6]/50">
-                                <?= $totalClosed ?> Total Closed
-                            </span>
-                        </div>
-                        <div class="p-0 overflow-x-auto">
-                            <table class="w-full text-sm text-left text-[#232426]">
-                                <thead class="text-xs text-[#232426]/70 uppercase bg-slate-50 border-b border-[#232426]/10">
-                                    <tr>
-                                        <th scope="col" class="px-5 py-3 font-semibold">Risk ID</th>
-                                        <th scope="col" class="px-5 py-3 font-semibold">Title</th>
-                                        <th scope="col" class="px-5 py-3 font-semibold">Strategy Used</th>
-                                        <th scope="col" class="px-5 py-3 font-semibold text-right">Closed On</th>
-                                    </tr>
-                                </thead>
-                                <tbody class="divide-y divide-slate-100">
-                                    <?php if(empty($closedRisks)): ?>
-                                        <tr><td colspan="4" class="px-5 py-8 text-center text-[#232426]/50">
-                                            <i data-lucide="shield-check" class="w-8 h-8 mx-auto mb-2 text-[#BBC7B6]/50"></i>
-                                            <p>No risks have been closed yet.</p>
-                                        </td></tr>
-                                    <?php else: ?>
-                                        <?php foreach($closedRisks as $cr): ?>
-                                        <tr class="hover:bg-slate-50 transition-colors group">
-                                            <td class="px-5 py-4 font-bold text-[#232426]/60 group-hover:text-[#EF6351] transition-colors whitespace-nowrap line-through decoration-[#BBC7B6]">
-                                                <a href="<?= BASE_URL ?>/modules/risks/view.php?id=<?= $cr['id'] ?>"><?= htmlspecialchars($cr['risk_id']) ?></a>
-                                            </td>
-                                            <td class="px-5 py-4 text-[#232426]/80 truncate max-w-[200px]" title="<?= htmlspecialchars($cr['title']) ?>">
-                                                <?= htmlspecialchars($cr['title']) ?>
-                                            </td>
-                                            <td class="px-5 py-4 text-[#232426]/70">
-                                                <?= htmlspecialchars($cr['treatment_strategy']) ?>
-                                            </td>
-                                            <td class="px-5 py-4 text-right text-xs text-[#232426]/60 font-medium whitespace-nowrap">
-                                                <?= date('M d, Y', strtotime($cr['updated_at'])) ?>
-                                            </td>
-                                        </tr>
-                                        <?php endforeach; ?>
-                                    <?php endif; ?>
-                                </tbody>
-                            </table>
-                            <?php if(!empty($closedRisks)): ?>
-                            <div class="p-3 border-t border-[#232426]/10 bg-slate-50 text-center">
-                                <a href="<?= BASE_URL ?>/modules/risks/index.php?status=Closed" class="text-sm font-semibold text-[#EF6351] hover:text-[#232426] transition-colors">View All Closed Risks &rarr;</a>
-                            </div>
-                            <?php endif; ?>
-                        </div>
-                    </div>
-
-                    <!-- Charts Row -->
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        <div class="bg-white rounded-xl border border-[#232426]/10 shadow-sm p-5">
-                            <h3 class="text-sm font-bold text-[#232426]/70 uppercase tracking-wider mb-4">Active Risks by Level</h3>
-                            <div class="relative h-48 w-full flex justify-center">
-                                <canvas id="levelChart"></canvas>
-                            </div>
-                        </div>
-                        <div class="bg-white rounded-xl border border-[#232426]/10 shadow-sm p-5">
-                            <h3 class="text-sm font-bold text-[#232426]/70 uppercase tracking-wider mb-4">Active Risks by Department</h3>
-                            <div class="relative h-48 w-full flex justify-center">
-                                <canvas id="deptChart"></canvas>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Right Column (Sidebar) -->
-                <div class="space-y-6">
-                    
-                    <!-- Quick Actions -->
-                    <div class="bg-white rounded-xl border border-[#232426]/10 shadow-sm">
-                        <div class="p-5 border-b border-[#232426]/10">
-                            <h3 class="text-lg font-bold text-[#232426] flex items-center">
-                                <i data-lucide="zap" class="w-5 h-5 mr-2 text-[#EF6351]"></i> Quick Actions
-                            </h3>
-                        </div>
-                        <div class="p-5 space-y-3">
-                            <a href="<?= BASE_URL ?>/modules/risks/create.php" class="flex items-center p-3 text-sm font-bold text-[#232426] rounded-lg bg-slate-50 hover:bg-[#EF6351] hover:text-white group transition-all border border-slate-100 shadow-sm">
-                                <div class="flex items-center justify-center w-8 h-8 rounded-full bg-white text-[#EF6351] group-hover:text-[#EF6351] transition-colors shadow-sm">
-                                    <i data-lucide="plus" class="w-4 h-4"></i>
-                                </div>
-                                <span class="flex-1 ml-3 whitespace-nowrap">Create Risk</span>
-                            </a>
-                            <a href="<?= BASE_URL ?>/modules/risks/index.php" class="flex items-center p-3 text-sm font-bold text-[#232426] rounded-lg bg-slate-50 hover:bg-[#C9AEF1] hover:text-[#232426] group transition-all border border-slate-100 shadow-sm">
-                                <div class="flex items-center justify-center w-8 h-8 rounded-full bg-white text-[#C9AEF1] transition-colors shadow-sm">
-                                    <i data-lucide="layout-list" class="w-4 h-4"></i>
-                                </div>
-                                <span class="flex-1 ml-3 whitespace-nowrap">View Risk Register</span>
-                            </a>
-                            <a href="<?= BASE_URL ?>/pages/departments/index.php" class="flex items-center p-3 text-sm font-bold text-[#232426] rounded-lg bg-slate-50 hover:bg-[#232426] hover:text-white group transition-all border border-slate-100 shadow-sm">
-                                <div class="flex items-center justify-center w-8 h-8 rounded-full bg-white text-[#232426] transition-colors shadow-sm">
-                                    <i data-lucide="building" class="w-4 h-4"></i>
-                                </div>
-                                <span class="flex-1 ml-3 whitespace-nowrap">Manage Departments</span>
-                            </a>
-                        </div>
-                    </div>
-
-                    <!-- Upcoming Reviews -->
-                    <div class="bg-white rounded-xl border border-[#232426]/10 shadow-sm">
-                        <div class="p-5 border-b border-[#232426]/10">
-                            <h3 class="text-lg font-bold text-[#232426] flex items-center">
-                                <i data-lucide="calendar-clock" class="w-5 h-5 mr-2 text-[#EF6351]"></i> Upcoming Reviews
-                            </h3>
-                        </div>
-                        <div class="p-0">
-                            <ul class="divide-y divide-slate-100">
-                                <?php if(empty($upcomingReviews)): ?>
-                                    <li class="p-5 text-center text-sm text-[#232426]/50 font-medium">No upcoming reviews.</li>
-                                <?php else: ?>
-                                    <?php foreach($upcomingReviews as $ur): 
-                                        $isOverdue = strtotime($ur['review_date']) < time();
-                                    ?>
-                                    <li class="p-4 hover:bg-slate-50 transition-colors">
-                                        <div class="flex justify-between items-start">
-                                            <div class="pr-2">
-                                                <a href="<?= BASE_URL ?>/modules/risks/view.php?id=<?= $ur['id'] ?>" class="text-sm font-bold text-[#232426] hover:text-[#EF6351] transition-colors line-clamp-1 block mb-1">
-                                                    <?= htmlspecialchars($ur['risk_id']) ?>: <?= htmlspecialchars($ur['title']) ?>
-                                                </a>
-                                                <span class="text-xs font-semibold <?= $isOverdue ? 'text-red-600 bg-red-50 px-2 py-0.5 rounded border border-red-200' : 'text-[#232426]/60' ?>">
-                                                    <?= $isOverdue ? 'Overdue: ' : 'Due: ' ?><?= date('M d, Y', strtotime($ur['review_date'])) ?>
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </li>
-                                    <?php endforeach; ?>
-                                <?php endif; ?>
-                            </ul>
-                        </div>
-                    </div>
-
-                    <!-- Recent Risks -->
-                    <div class="bg-white rounded-xl border border-[#232426]/10 shadow-sm">
-                        <div class="p-5 border-b border-[#232426]/10">
-                            <h3 class="text-lg font-bold text-[#232426] flex items-center">
-                                <i data-lucide="clock" class="w-5 h-5 mr-2 text-[#EF6351]"></i> Recently Added
-                            </h3>
-                        </div>
-                        <div class="p-0">
-                            <ul class="divide-y divide-slate-100">
-                                <?php if(empty($recentRisks)): ?>
-                                    <li class="p-5 text-center text-sm text-[#232426]/50 font-medium">No recent risks.</li>
-                                <?php else: ?>
-                                    <?php foreach($recentRisks as $rr): 
-                                        $sc = calculateRiskScore($rr['likelihood'], $rr['impact']);
-                                        $lv = getRiskLevel($sc);
-                                    ?>
-                                    <li class="p-4 hover:bg-slate-50 transition-colors flex items-center justify-between">
-                                        <div class="pr-3 flex-1">
-                                            <a href="<?= BASE_URL ?>/modules/risks/view.php?id=<?= $rr['id'] ?>" class="text-sm font-bold text-[#232426] hover:text-[#EF6351] transition-colors line-clamp-1 block mb-1">
-                                                <?= htmlspecialchars($rr['risk_id']) ?>
-                                            </a>
-                                            <span class="text-[10px] font-bold text-[#232426]/50 uppercase tracking-wider block">
-                                                <?= date('M d', strtotime($rr['created_at'])) ?>
-                                            </span>
-                                        </div>
-                                        <?php $bc = getRiskScoreBadgeClasses($sc); ?>
-                                        <span class="px-2 py-0.5 rounded text-[10px] font-bold border <?= $bc ?>">
-                                            <?= $lv ?>
-                                        </span>
-                                    </li>
-                                    <?php endforeach; ?>
-                                <?php endif; ?>
-                            </ul>
-                        </div>
-                    </div>
-
-                </div>
-            </div>
-
-        </div>
-    </main>
-</div>
-
-<!-- Chart.js -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6"><article class="bg-white border border-[#E2E8F0] rounded-lg p-5"><h2 class="font-bold">Historical risk trend</h2><p class="text-sm text-[#64748B] mt-2">Unavailable: the current schema stores risk creation and update timestamps but no risk-state history or assessment snapshots. A trend would be misleading without that history.</p></article><article class="bg-white border border-[#E2E8F0] rounded-lg p-5"><h2 class="font-bold">Evidence analytics</h2><p class="text-sm text-[#64748B] mt-2">Unavailable: no evidence table or evidence-to-control relationship exists in the current schema, so verification, expiry and review metrics are not calculated.</p></article></section>
+</div></main></div>
+<style>
+.grc-dashboard, .grc-dashboard .text-\[\#232426\] { color:#0F172A; }
+.grc-dashboard article { box-shadow:none; border-radius:8px; border-color:#E2E8F0; }
+.grc-dashboard .text-\[\#232426\]\/55, .grc-dashboard .text-\[\#232426\]\/60, .grc-dashboard .text-\[\#232426\]\/50 { color:#64748B; }
+.empty-state{padding:4rem 1rem;text-align:center;color:#64748B;font-size:.875rem}
+</style>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
-document.addEventListener('DOMContentLoaded', function() {
-    // Risks by Level Chart
-    const ctxLevel = document.getElementById('levelChart').getContext('2d');
-    new Chart(ctxLevel, {
-        type: 'doughnut',
-        data: {
-            labels: ['Critical', 'High', 'Medium', 'Low'],
-            datasets: [{
-                data: [<?= $criticalCount ?>, <?= $highCount ?>, <?= $mediumCount ?>, <?= $lowCount ?>],
-                backgroundColor: [
-                    '#ef4444', // red-500
-                    '#f97316', // orange-500
-                    '#eab308', // yellow-500
-                    '#22c55e'  // green-500
-                ],
-                borderWidth: 2,
-                borderColor: '#ffffff'
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            cutout: '70%',
-            plugins: {
-                legend: {
-                    position: 'right',
-                    labels: {
-                        font: { size: 11, family: "'Inter', sans-serif", weight: 'bold' },
-                        color: '#232426',
-                        usePointStyle: true,
-                        padding: 15
-                    }
-                }
-            }
-        }
-    });
-
-    // Risks by Department Chart
-    const ctxDept = document.getElementById('deptChart').getContext('2d');
-    new Chart(ctxDept, {
-        type: 'bar',
-        data: {
-            labels: <?= json_encode($chartDeptNames) ?>,
-            datasets: [{
-                label: 'Total Risks',
-                data: <?= json_encode($chartDeptCounts) ?>,
-                backgroundColor: '#EF6351',
-                borderRadius: 4,
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: { display: false }
-            },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    ticks: { precision: 0, font: { size: 10, family: "'Inter', sans-serif" } },
-                    grid: { color: '#f1f5f9' }
-                },
-                x: {
-                    ticks: { font: { size: 10, family: "'Inter', sans-serif" } },
-                    grid: { display: false }
-                }
-            }
-        }
-    });
-});
+const riskColors = ['#EF4444', '#F97316', '#EAB308', '#64748B'];
+const neutralColors = ['#0F172A', '#334155', '#64748B', '#CBD5E1'];
+const chartLinks = { severity: <?= json_encode(array_map(fn($level) => dashboardRiskUrl(['level' => $level]), $levels)) ?>, treatment: <?= json_encode(array_map(fn($item) => dashboardRiskUrl(['treatment' => $item]), $treatmentOptions)) ?>, department: <?= json_encode(array_map(fn($id) => dashboardRiskUrl(['department_id' => $id]), array_values($riskDepartmentLinks))) ?> };
+const centerText = { id: 'centerText', afterDraw(chart) { if (chart.config.type !== 'doughnut') return; const {ctx, chartArea} = chart; const total = chart.data.datasets[0].data.reduce((sum, value) => sum + Number(value), 0); ctx.save(); ctx.font = '700 28px Inter, sans-serif'; ctx.fillStyle = '#0F172A'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(total, (chartArea.left + chartArea.right) / 2, (chartArea.top + chartArea.bottom) / 2); ctx.restore(); } };
+Chart.register(centerText);
+function makeLegend(id, labels, values, links, colors) { const el = document.getElementById(id); if (!el) return; const total = values.reduce((sum, value) => sum + Number(value), 0); el.innerHTML = labels.map((label, index) => `<a href="${links[index]}" class="flex items-center justify-between gap-3 text-sm border-b border-[#E2E8F0] pb-2 hover:bg-slate-50"><span class="flex items-center gap-2"><i class="w-2.5 h-2.5 rounded-full" style="background:${colors[index % colors.length]}"></i>${label}</span><span class="tabular-nums font-semibold">${values[index]} <span class="font-normal text-[#64748B]">(${total ? Math.round(values[index] / total * 100) : 0}%)</span></span></a>`).join(''); }
+function drawChart(id, type, labels, values, colors, linkSet, stacked = false, integerTicks = true) {
+    const canvas = document.getElementById(id); if (!canvas) return;
+    new Chart(canvas, { type, data: { labels, datasets: type === 'bar' && stacked ? values : [{ data: values, backgroundColor: colors, borderColor: '#fff', borderWidth: 2, borderRadius: 5 }] }, options: { responsive: true, maintainAspectRatio: false, indexAxis: type === 'bar' ? 'y' : undefined, plugins: { legend: { display: false } }, scales: type === 'bar' ? { x: { beginAtZero: true, stacked, ticks: integerTicks ? { precision: 0, stepSize: 1 } : {} }, y: { stacked, grid: { display: false } } } : undefined, onClick: (_, elements) => { if (elements.length && linkSet?.[elements[0].index]) window.location.href = linkSet[elements[0].index]; } } });
+}
+drawChart('severityChart', 'doughnut', <?= json_encode($levels) ?>, <?= json_encode(array_values($riskCounts)) ?>, riskColors, chartLinks.severity); makeLegend('severityLegend', <?= json_encode($levels) ?>, <?= json_encode(array_values($riskCounts)) ?>, chartLinks.severity, riskColors);
+drawChart('treatmentChart', 'doughnut', <?= json_encode($treatmentOptions) ?>, <?= json_encode(array_values($riskTreatment)) ?>, neutralColors, chartLinks.treatment); makeLegend('treatmentLegend', <?= json_encode($treatmentOptions) ?>, <?= json_encode(array_values($riskTreatment)) ?>, chartLinks.treatment, neutralColors);
+drawChart('departmentChart', 'bar', <?= json_encode(array_keys($riskDepartments)) ?>, <?= json_encode(array_values($riskDepartments)) ?>, ['#0F172A'], chartLinks.department);
+<?php if ($auditAvailable): ?>
+drawChart('controlChart', 'bar', <?= json_encode(array_keys($controls)) ?>, <?= json_encode(array_values($controls)) ?>, ['#0F172A']);
+drawChart('findingChart', 'bar', <?= json_encode(array_keys($findingStatus)) ?>, <?= json_encode(array_values($findingStatus)) ?>, ['#0F172A']);
+<?php if ($frameworkRows): $frameworkLabels = array_keys($frameworkRows); $frameworkStatuses = array_keys($controls); ?>
+new Chart(document.getElementById('frameworkChart'), { type: 'bar', data: { labels: <?= json_encode($frameworkLabels) ?>, datasets: <?= json_encode(array_map(function ($status) use ($frameworkRows, $frameworkLabels) { $colors = ['Implemented' => '#0F172A', 'Partially Implemented' => '#334155', 'Not Implemented' => '#64748B', 'Not Assessed' => '#CBD5E1']; return ['label' => $status, 'data' => array_map(fn($framework) => $frameworkRows[$framework][$status] ?? 0, $frameworkLabels), 'backgroundColor' => $colors[$status]]; }, $frameworkStatuses)) ?> }, options: { responsive: true, maintainAspectRatio: false, indexAxis: 'y', plugins: { legend: { display: true } }, scales: { x: { beginAtZero: true, stacked: true, ticks: { precision: 0, stepSize: 1 } }, y: { stacked: true, grid: { display: false } } } } });
+<?php endif; endif; ?>
 </script>
-
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>
